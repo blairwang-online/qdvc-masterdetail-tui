@@ -20,77 +20,44 @@ Keys:
 import curses
 import sys
 
-try:
-    import yaml
-except ImportError:
-    sys.stderr.write("This program requires PyYAML. Install it with: pip install pyyaml\n")
-    sys.exit(1)
+import masterdetail_core as mdcore
+from masterdetail_core import load_items, build_render_tree, title_of  # noqa: F401
 
 
 # --------------------------------------------------------------------------
-# Data loading & rendering helpers
+# Detail rendering: render tree (SPEC §5) -> (text, style) lines for curses
 # --------------------------------------------------------------------------
+# The render tree itself is renderer-neutral and lives in masterdetail_core.
+# This adapter flattens it into the indented text-line form the TUI draws.
 
-def load_items(path):
-    with open(path, "r", encoding="utf-8") as f:
-        data = yaml.safe_load(f)
-    if data is None:
-        return []
-    if not isinstance(data, list):
-        raise ValueError("Top-level YAML must be a list of items.")
-    return data
-
-
-def humanize_key(key):
-    """case_notes -> 'Case Notes', email_addresses -> 'Email Addresses'."""
-    return str(key).replace("_", " ").title()
-
-
-def render_value(lines, value, indent):
-    """Append rendered text lines for an arbitrary YAML value."""
+def _tree_to_lines(nodes, lines, indent):
     pad = "  " * indent
-    if isinstance(value, dict):
-        for k, v in value.items():
-            label = humanize_key(k)
-            if isinstance(v, (dict, list)):
-                lines.append((f"{pad}{label}:", "key"))
-                render_value(lines, v, indent + 1)
-            else:
-                lines.append((f"{pad}{label}: {v}", "key"))
-    elif isinstance(value, list):
-        for item in value:
-            if isinstance(item, (dict, list)):
-                render_value(lines, item, indent)
-                lines.append(("", "normal"))  # spacer between records
-            else:
+    for node in nodes:
+        ntype = node["type"]
+        if ntype == "title":
+            lines.append((node["text"], "title"))
+            lines.append(("", "normal"))
+        elif ntype == "field":
+            lines.append((f"{pad}{node['label']}: {node['text']}", "field"))
+        elif ntype == "section":
+            lines.append((f"{pad}{node['label']}:", "section"))
+            _tree_to_lines(node["children"], lines, indent + 1)
+            lines.append(("", "normal"))
+        elif ntype == "record":
+            _tree_to_lines(node["children"], lines, indent)
+            lines.append(("", "normal"))  # spacer between records
+        elif ntype == "list":
+            for item in node["items"]:
                 lines.append((f"{pad}- {item}", "normal"))
-    else:
-        for raw in str(value).splitlines() or [""]:
-            lines.append((f"{pad}{raw}", "normal"))
+        elif ntype == "value":
+            for raw in node["text"].splitlines() or [""]:
+                lines.append((f"{pad}{raw}", "normal"))
+    return lines
 
 
 def build_detail_lines(item):
     """Return a list of (text, style) tuples for an item's detail view."""
-    lines = []
-    if not isinstance(item, dict):
-        render_value(lines, item, 0)
-        return lines
-
-    title = item.get("title", "(untitled)")
-    lines.append((str(title), "title"))
-    lines.append(("", "normal"))
-
-    for key, value in item.items():
-        if key == "title":
-            continue
-        label = humanize_key(key)
-        if isinstance(value, (dict, list)):
-            lines.append((f"{label}:", "section"))
-            render_value(lines, value, 1)
-            lines.append(("", "normal"))
-        else:
-            lines.append((f"{label}: {value}", "field"))
-    return lines
+    return _tree_to_lines(build_render_tree(item), [], 0)
 
 
 def wrap_lines(lines, width):
@@ -275,7 +242,7 @@ class App:
         visible = self.items[self.master_top:self.master_top + body_h]
         for i, item in enumerate(visible):
             idx = self.master_top + i
-            title = item.get("title", "(untitled)") if isinstance(item, dict) else str(item)
+            title = title_of(item)
             text = f" {title}"
             text = text[:master_w].ljust(master_w)
             attr = curses.A_NORMAL
@@ -331,7 +298,7 @@ def main():
     except FileNotFoundError:
         sys.stderr.write(f"File not found: {sys.argv[1]}\n")
         sys.exit(1)
-    except (yaml.YAMLError, ValueError) as e:
+    except (mdcore.yaml.YAMLError, ValueError) as e:
         sys.stderr.write(f"Failed to parse YAML: {e}\n")
         sys.exit(1)
 

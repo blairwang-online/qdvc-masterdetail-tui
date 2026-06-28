@@ -237,8 +237,23 @@ ul.scalars li {{ margin: 2px 0; }}
   var selected = 0;          // index into ITEMS (the original/source order)
   var order = [];            // array of ITEMS indices in current display order
 
+  function isAlpha(ch) {{
+    // Match Python str.isalpha() reasonably: any Unicode letter.
+    return ch.toLowerCase() !== ch.toUpperCase() || /\\p{{L}}/u.test(ch);
+  }}
   function humanize(key) {{
-    return String(key).replace(/_/g, " ").replace(/\\b\\w/g, function (c) {{ return c.toUpperCase(); }});
+    // SPEC §7.2: replace underscores with spaces, then uppercase only the
+    // first ALPHABETIC character of each whitespace-separated token, leaving
+    // the rest unchanged. A leading digit does not block the capital, e.g.
+    // "2start" -> "2Start"; "item2name" -> "Item2name".
+    return String(key).replace(/_/g, " ").split(" ").map(function (tok) {{
+      for (var i = 0; i < tok.length; i++) {{
+        if (isAlpha(tok[i])) {{
+          return tok.slice(0, i) + tok[i].toUpperCase() + tok.slice(i + 1);
+        }}
+      }}
+      return tok;
+    }}).join(" ");
   }}
   function isScalar(v) {{ return v === null || typeof v !== "object"; }}
 
