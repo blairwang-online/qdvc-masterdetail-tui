@@ -1,0 +1,1 @@
+# qdvc-masterdetail-tui
