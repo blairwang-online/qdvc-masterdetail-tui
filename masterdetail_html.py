@@ -70,7 +70,43 @@ body {{
   color: var(--text);
   background: var(--bg);
 }}
-.app {{ display: flex; height: 100vh; overflow: hidden; }}
+.page {{ display: flex; flex-direction: column; height: 100vh; overflow: hidden; }}
+.app {{ display: flex; flex: 1; overflow: hidden; }}
+
+/* Toolbar */
+.toolbar {{
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}}
+.toolbar .group {{ display: flex; align-items: center; gap: 6px; }}
+.toolbar label {{ color: var(--muted); font-size: 13px; }}
+.toolbar select {{
+  font: inherit;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+}}
+
+/* Status bar */
+.statusbar {{
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 16px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 13px;
+  flex: 0 0 auto;
+}}
+.statusbar .current {{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
 
 /* Master */
 .master {{
@@ -128,21 +164,60 @@ ul.scalars li {{ margin: 2px 0; }}
 .value {{ white-space: pre-wrap; word-break: break-word; }}
 .empty {{ color: var(--muted); padding: 40px; text-align: center; }}
 
+/* Mobile back button — hidden on desktop */
+.backbtn {{ display: none; }}
+
 @media (max-width: 640px) {{
-  .app {{ flex-direction: column; }}
-  .master {{ width: 100%; max-width: none; height: 40%; border-right: none; border-bottom: 1px solid var(--border); }}
-  .detail {{ height: 60%; padding: 20px; }}
+  /* Single-pane: master and detail each take the full width; we slide
+     between them. .show-detail (set on .page) reveals the detail pane. */
+  .master {{ width: 100%; max-width: none; border-right: none; }}
+  .detail {{ display: none; padding: 18px; }}
+  .page.show-detail .master {{ display: none; }}
+  .page.show-detail .detail {{ display: block; }}
+
+  .backbtn {{
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font: inherit;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--accent);
+    padding: 4px 10px;
+    cursor: pointer;
+  }}
+  /* On mobile the status "current" item is most useful; total can shrink. */
+  .statusbar .total {{ flex: 0 0 auto; }}
 }}
 </style>
 </head>
 <body>
-<div class="app">
-  <nav class="master">
-    <h1>{master_label}</h1>
-    <input class="search" type="search" placeholder="Filter\u2026" aria-label="Filter items">
-    <div class="list" id="list"></div>
-  </nav>
-  <main class="detail" id="detail"></main>
+<div class="page" id="page">
+  <div class="toolbar">
+    <div class="group">
+      <label for="sort">Sort</label>
+      <select id="sort" aria-label="Sort order">
+        <option value="default">File order</option>
+        <option value="alpha">Alphabetical (A\u2013Z)</option>
+      </select>
+    </div>
+  </div>
+  <div class="app">
+    <nav class="master">
+      <h1>{master_label}</h1>
+      <input class="search" type="search" placeholder="Filter\u2026" aria-label="Filter items">
+      <div class="list" id="list"></div>
+    </nav>
+    <main class="detail" id="detail">
+      <button class="backbtn" id="back" type="button">\u2190 List</button>
+      <div id="detail-body"></div>
+    </main>
+  </div>
+  <div class="statusbar">
+    <span class="total" id="status-total"></span>
+    <span class="current" id="status-current"></span>
+  </div>
 </div>
 
 <script id="data" type="application/json">{data_json}</script>
@@ -150,10 +225,17 @@ ul.scalars li {{ margin: 2px 0; }}
 (function () {{
   "use strict";
   var ITEMS = JSON.parse(document.getElementById("data").textContent);
+  var pageEl = document.getElementById("page");
   var listEl = document.getElementById("list");
+  var detailBodyEl = document.getElementById("detail-body");
   var detailEl = document.getElementById("detail");
   var searchEl = document.querySelector(".search");
-  var selected = 0;
+  var sortEl = document.getElementById("sort");
+  var backEl = document.getElementById("back");
+  var statusTotalEl = document.getElementById("status-total");
+  var statusCurrentEl = document.getElementById("status-current");
+  var selected = 0;          // index into ITEMS (the original/source order)
+  var order = [];            // array of ITEMS indices in current display order
 
   function humanize(key) {{
     return String(key).replace(/_/g, " ").replace(/\\b\\w/g, function (c) {{ return c.toUpperCase(); }});
@@ -231,69 +313,116 @@ ul.scalars li {{ margin: 2px 0; }}
   }}
 
   function renderDetail(item) {{
-    detailEl.innerHTML = "";
+    detailBodyEl.innerHTML = "";
     if (item == null) {{
       var e = document.createElement("div");
       e.className = "empty";
       e.textContent = "No item selected.";
-      detailEl.appendChild(e);
+      detailBodyEl.appendChild(e);
       return;
     }}
     var h = document.createElement("div");
     h.className = "title";
     h.textContent = titleOf(item);
-    detailEl.appendChild(h);
+    detailBodyEl.appendChild(h);
 
     if (item && typeof item === "object" && !Array.isArray(item)) {{
       Object.keys(item).forEach(function (k) {{
         if (k === "title") return;
-        detailEl.appendChild(renderField(k, item[k]));
+        detailBodyEl.appendChild(renderField(k, item[k]));
       }});
     }} else {{
-      detailEl.appendChild(renderValue(item));
+      detailBodyEl.appendChild(renderValue(item));
     }}
     detailEl.scrollTop = 0;
+  }}
+
+  function computeOrder() {{
+    var idx = ITEMS.map(function (_, i) {{ return i; }});
+    if (sortEl.value === "alpha") {{
+      idx.sort(function (a, b) {{
+        return titleOf(ITEMS[a]).toLowerCase()
+          .localeCompare(titleOf(ITEMS[b]).toLowerCase());
+      }});
+    }}
+    order = idx;
   }}
 
   function buildList(filter) {{
     listEl.innerHTML = "";
     var f = (filter || "").toLowerCase();
-    ITEMS.forEach(function (item, idx) {{
+    order.forEach(function (idx) {{
+      var item = ITEMS[idx];
       var t = titleOf(item);
       if (f && t.toLowerCase().indexOf(f) === -1) return;
       var div = document.createElement("div");
       div.className = "item" + (idx === selected ? " active" : "");
       div.textContent = t;
       div.setAttribute("data-idx", idx);
-      div.addEventListener("click", function () {{ select(idx); }});
+      div.addEventListener("click", function () {{ select(idx, true); }});
       listEl.appendChild(div);
     }});
   }}
 
-  function select(idx) {{
+  function updateStatus() {{
+    var n = ITEMS.length;
+    statusTotalEl.textContent = n + (n === 1 ? " item" : " items");
+    if (n === 0) {{ statusCurrentEl.textContent = ""; return; }}
+    var pos = order.indexOf(selected) + 1;  // 1-based position in display order
+    statusCurrentEl.textContent = pos + " of " + n + "  \u00b7  " + titleOf(ITEMS[selected]);
+  }}
+
+  // navigate: true => on mobile, reveal the detail pane (used for taps/Enter)
+  function select(idx, navigate) {{
     selected = idx;
     buildList(searchEl.value);
     renderDetail(ITEMS[idx]);
+    updateStatus();
+    if (navigate) pageEl.classList.add("show-detail");
   }}
+
+  // Move selection by an offset within the current display order.
+  function moveBy(delta) {{
+    var cur = order.indexOf(selected);
+    if (cur === -1) {{ if (order.length) select(order[0]); return; }}
+    var next = cur + delta;
+    if (next < 0 || next >= order.length) return;
+    select(order[next]);
+  }}
+
+  sortEl.addEventListener("change", function () {{
+    computeOrder();
+    buildList(searchEl.value);
+    updateStatus();
+  }});
+
+  backEl.addEventListener("click", function () {{
+    pageEl.classList.remove("show-detail");
+  }});
 
   searchEl.addEventListener("input", function () {{ buildList(searchEl.value); }});
 
   document.addEventListener("keydown", function (ev) {{
     if (document.activeElement === searchEl) return;
     if (ev.key === "ArrowDown" || ev.key === "j") {{
-      if (selected < ITEMS.length - 1) select(selected + 1);
-      ev.preventDefault();
+      moveBy(1); ev.preventDefault();
     }} else if (ev.key === "ArrowUp" || ev.key === "k") {{
-      if (selected > 0) select(selected - 1);
-      ev.preventDefault();
+      moveBy(-1); ev.preventDefault();
+    }} else if (ev.key === "Enter") {{
+      pageEl.classList.add("show-detail"); ev.preventDefault();
+    }} else if (ev.key === "Escape") {{
+      pageEl.classList.remove("show-detail");
     }}
   }});
 
+  computeOrder();
   if (ITEMS.length === 0) {{
-    detailEl.innerHTML = '<div class="empty">No items.</div>';
+    detailBodyEl.innerHTML = '<div class="empty">No items.</div>';
+    updateStatus();
   }} else {{
     buildList("");
     renderDetail(ITEMS[0]);
+    updateStatus();
   }}
 }})();
 </script>
